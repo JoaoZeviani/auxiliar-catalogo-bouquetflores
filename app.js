@@ -8,14 +8,19 @@ const APP_ICON_URL = './assets/icons/app-icon-192.png';
 const PRODUCT_NAME_MAX_LENGTH = 50;
 const PRODUCT_DESCRIPTION_MAX_LENGTH = 120;
 
-// A geração do PDF trabalha com cópias menores das imagens e as mantém em
-// cache durante a sessão. Isso evita baixar e processar fotos grandes uma a uma.
-const PDF_IMAGE_LOAD_CONCURRENCY = 6;
-const PDF_PRODUCT_IMAGE_MAX_EDGE = 760;
-const PDF_ASSET_IMAGE_MAX_EDGE = 1600;
-const PDF_ROUNDED_PX_PER_MM = 8;
-const PDF_IMAGE_CACHE_LIMIT = 80;
+// Configuração de peso do PDF: imagens menores + JPEG mais leve.
+const PDF_IMAGE_LOAD_CONCURRENCY = 5;
+const PDF_PRODUCT_IMAGE_MAX_EDGE = 520;
+const PDF_COVER_IMAGE_MAX_EDGE = 1000;
+const PDF_ASSET_IMAGE_MAX_EDGE = 720;
+const PDF_ICON_IMAGE_MAX_EDGE = 220;
+const PDF_ROUNDED_PX_PER_MM = 5;
+const PDF_PRODUCT_JPEG_QUALITY = 0.62;
+const PDF_ASSET_JPEG_QUALITY = 0.72;
+const PDF_ROUNDED_JPEG_QUALITY = 0.60;
+const PDF_IMAGE_CACHE_LIMIT = 70;
 const pdfImageCache = new Map();
+
 
 
 const DEFAULT_CATEGORY_COLORS = [
@@ -1175,7 +1180,7 @@ function renderStorageUsage({ loading = false } = {}) {
       ? 'Estimativa parcial: algumas imagens não retornaram tamanho.'
       : 'Estimativa feita pelas imagens cadastradas no Storage. Fundos fixos do app não entram nessa conta.';
 
-  if ($('storageNote')) if ($('storageNote')) $('storageNote').textContent = note;
+  if ($('storageNote')) $('storageNote').textContent = note;
 }
 
 let storageEstimateRun = 0;
@@ -1311,12 +1316,15 @@ function roundedCanvasPath(ctx, x, y, w, h, r) {
 function roundedContainedImageDataUrl(image, targetWmm, targetHmm, radiusMm) {
   if (!image?.element) return '';
 
-  const cacheKey = `${Math.round(targetWmm * 100)}x${Math.round(targetHmm * 100)}-r${Math.round(radiusMm * 100)}`;
+  const outputType = image.keepTransparentRounded ? 'image/png' : 'image/jpeg';
+  const outputLabel = outputType === 'image/png' ? 'png' : 'jpg';
+  const cacheKey = `${Math.round(targetWmm * 100)}x${Math.round(targetHmm * 100)}-r${Math.round(radiusMm * 100)}-${outputLabel}`;
+
   image.roundedCache ||= new Map();
   if (image.roundedCache.has(cacheKey)) return image.roundedCache.get(cacheKey);
 
-  const canvasW = Math.max(160, Math.round(targetWmm * PDF_ROUNDED_PX_PER_MM));
-  const canvasH = Math.max(120, Math.round(targetHmm * PDF_ROUNDED_PX_PER_MM));
+  const canvasW = Math.max(120, Math.round(targetWmm * PDF_ROUNDED_PX_PER_MM));
+  const canvasH = Math.max(90, Math.round(targetHmm * PDF_ROUNDED_PX_PER_MM));
   const canvas = document.createElement('canvas');
   canvas.width = canvasW;
   canvas.height = canvasH;
@@ -1325,15 +1333,22 @@ function roundedContainedImageDataUrl(image, targetWmm, targetHmm, radiusMm) {
   if (!ctx) return '';
 
   ctx.clearRect(0, 0, canvasW, canvasH);
+
+  if (outputType === 'image/jpeg') {
+    ctx.fillStyle = '#FFF8F2';
+    ctx.fillRect(0, 0, canvasW, canvasH);
+  }
+
   roundedCanvasPath(
     ctx,
     0,
     0,
     canvasW,
     canvasH,
-    Math.max(4, Math.round(radiusMm * PDF_ROUNDED_PX_PER_MM))
+    Math.max(3, Math.round(radiusMm * PDF_ROUNDED_PX_PER_MM))
   );
   ctx.clip();
+
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
 
@@ -1344,7 +1359,10 @@ function roundedContainedImageDataUrl(image, targetWmm, targetHmm, radiusMm) {
   const dy = (canvasH - drawH) / 2;
   ctx.drawImage(image.element, dx, dy, drawW, drawH);
 
-  const dataUrl = canvas.toDataURL('image/png');
+  const dataUrl = outputType === 'image/png'
+    ? canvas.toDataURL('image/png')
+    : canvas.toDataURL('image/jpeg', PDF_ROUNDED_JPEG_QUALITY);
+
   image.roundedCache.set(cacheKey, dataUrl);
   return dataUrl;
 }
@@ -1362,7 +1380,7 @@ function addImageContainedRounded(pdf, image, x, y, w, h, alias, radius = 2.4) {
 
   const roundedDataUrl = roundedContainedImageDataUrl(image, rect.w, rect.h, radius);
   if (roundedDataUrl) {
-    pdf.addImage(roundedDataUrl, 'PNG', rect.x, rect.y, rect.w, rect.h, alias, 'FAST');
+    pdf.addImage(roundedDataUrl, imageType(roundedDataUrl), rect.x, rect.y, rect.w, rect.h, alias, 'FAST');
     return true;
   }
 
@@ -1384,68 +1402,74 @@ function addImageContainedRounded(pdf, image, x, y, w, h, alias, radius = 2.4) {
   return true;
 }
 
+async function imageUrlToDataUrl(url) {
+  if (!url) return '';
+  const response = await fetch(url, { mode: 'cors' });
+  if (!response.ok) throw new Error('Não foi possível carregar uma imagem.');
+  const blob = await response.blob();
+  return await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+}
+
 function loadImage(src) {
   return new Promise((resolve, reject) => {
     const img = new Image();
-    img.decoding = 'async';
     img.onload = () => resolve(img);
     img.onerror = reject;
     img.src = src;
   });
 }
 
-async function imageUrlToImageData(url, {
+async async function imageUrlToImageData(url, {
   maxEdge = PDF_ASSET_IMAGE_MAX_EDGE,
   forceJpeg = false,
-  quality = 0.84
+  quality = PDF_ASSET_JPEG_QUALITY,
+  background = '#ffffff'
 } = {}) {
   if (!url) return null;
 
-  const response = await fetch(url, { mode: 'cors', cache: 'force-cache' });
-  if (!response.ok) throw new Error('Não foi possível carregar uma imagem.');
+  const dataUrl = await imageUrlToDataUrl(url);
+  const img = await loadImage(dataUrl);
+  const originalWidth = img.naturalWidth || img.width;
+  const originalHeight = img.naturalHeight || img.height;
 
-  const blob = await response.blob();
-  const objectUrl = URL.createObjectURL(blob);
+  const scale = Math.min(1, maxEdge / Math.max(originalWidth, originalHeight));
+  const width = Math.max(1, Math.round(originalWidth * scale));
+  const height = Math.max(1, Math.round(originalHeight * scale));
 
-  try {
-    const sourceImage = await loadImage(objectUrl);
-    const sourceWidth = sourceImage.naturalWidth || sourceImage.width;
-    const sourceHeight = sourceImage.naturalHeight || sourceImage.height;
-    const scale = Math.min(1, maxEdge / Math.max(sourceWidth, sourceHeight));
-    const width = Math.max(1, Math.round(sourceWidth * scale));
-    const height = Math.max(1, Math.round(sourceHeight * scale));
+  const sourceType = String(dataUrl).slice(0, 32).toLowerCase();
+  const sourceIsPng = sourceType.startsWith('data:image/png');
+  const outputType = forceJpeg || !sourceIsPng ? 'image/jpeg' : 'image/png';
 
-    const sourceType = String(blob.type || '').toLowerCase();
-    const outputType = forceJpeg || sourceType.includes('jpeg') || sourceType.includes('jpg')
-      ? 'image/jpeg'
-      : 'image/png';
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
 
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Canvas indisponível para preparar a imagem.');
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return { dataUrl, width: originalWidth, height: originalHeight, element: img, roundedCache: new Map() };
 
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    if (outputType === 'image/jpeg') {
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, width, height);
-    } else {
-      ctx.clearRect(0, 0, width, height);
-    }
-    ctx.drawImage(sourceImage, 0, 0, width, height);
-
-    return {
-      dataUrl: canvas.toDataURL(outputType, quality),
-      width,
-      height,
-      element: canvas,
-      roundedCache: new Map()
-    };
-  } finally {
-    URL.revokeObjectURL(objectUrl);
+  if (outputType === 'image/jpeg') {
+    ctx.fillStyle = background;
+    ctx.fillRect(0, 0, width, height);
+  } else {
+    ctx.clearRect(0, 0, width, height);
   }
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, 0, 0, width, height);
+
+  return {
+    dataUrl: canvas.toDataURL(outputType, quality),
+    width,
+    height,
+    element: canvas,
+    roundedCache: new Map()
+  };
 }
 
 function pdfImageCacheKey(url, options = {}) {
@@ -1453,17 +1477,16 @@ function pdfImageCacheKey(url, options = {}) {
     url,
     options.maxEdge || PDF_ASSET_IMAGE_MAX_EDGE,
     options.forceJpeg ? 'jpeg' : 'auto',
-    options.quality || 0.84
+    options.quality || PDF_ASSET_JPEG_QUALITY
   ].join('|');
 }
 
 function getPdfImage(url, options = {}) {
   if (!url) return Promise.resolve(null);
-
   const key = pdfImageCacheKey(url, options);
+
   if (pdfImageCache.has(key)) {
     const cached = pdfImageCache.get(key);
-    // Atualiza a posição para manter os itens mais usados no cache.
     pdfImageCache.delete(key);
     pdfImageCache.set(key, cached);
     return cached;
@@ -1479,12 +1502,14 @@ function getPdfImage(url, options = {}) {
     console.warn('Falha ao carregar imagem para PDF', error);
     return null;
   });
+
   pdfImageCache.set(key, pending);
   return pending;
 }
 
 async function preloadPdfImages(requests = []) {
   const unique = new Map();
+
   requests.forEach(({ url, options = {} }) => {
     if (!url) return;
     unique.set(pdfImageCacheKey(url, options), { url, options });
@@ -1499,14 +1524,13 @@ async function preloadPdfImages(requests = []) {
 
   const worker = async () => {
     while (cursor < queue.length) {
-      const currentIndex = cursor;
+      const request = queue[cursor];
       cursor += 1;
-      const request = queue[currentIndex];
       await getPdfImage(request.url, request.options);
       completed += 1;
 
-      if (completed === 1 || completed === queue.length || completed % 5 === 0) {
-        toast(`Preparando imagens (${completed}/${queue.length})...`);
+      if (completed === 1 || completed === queue.length || completed % 6 === 0) {
+        toast(`Compactando imagens (${completed}/${queue.length})...`);
       }
     }
   };
@@ -1514,19 +1538,24 @@ async function preloadPdfImages(requests = []) {
   await Promise.all(Array.from({ length: workerCount }, () => worker()));
 }
 
-async function removeWhiteBackground(image, tolerance = 246) {
+
+async async function removeWhiteBackground(image, tolerance = 246) {
   if (!image?.dataUrl) return image;
   if (image.whiteBackgroundRemoved) return image.whiteBackgroundRemoved;
+
   try {
     const img = await loadImage(image.dataUrl);
     const canvas = document.createElement('canvas');
     canvas.width = image.width;
     canvas.height = image.height;
+
     const ctx = canvas.getContext('2d');
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
     const data = ctx.getImageData(0, 0, canvas.width, canvas.height);
     const pixels = data.data;
+
     for (let i = 0; i < pixels.length; i += 4) {
       const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2];
       if (r >= tolerance && g >= tolerance && b >= tolerance) {
@@ -1534,14 +1563,18 @@ async function removeWhiteBackground(image, tolerance = 246) {
         pixels[i + 3] = Math.max(0, Math.min(255, distanceFromWhite * 18));
       }
     }
+
     ctx.putImageData(data, 0, 0);
+
     const result = {
       dataUrl: canvas.toDataURL('image/png'),
       width: image.width,
       height: image.height,
       element: canvas,
-      roundedCache: new Map()
+      roundedCache: new Map(),
+      keepTransparentRounded: true
     };
+
     image.whiteBackgroundRemoved = result;
     return result;
   } catch (error) {
@@ -1766,24 +1799,34 @@ async function generateCatalogPdf({ onlyAvailable = true } = {}) {
       categoryGroups.push({ category: { nome: 'Sem categoria' }, products: uncategorized });
     }
 
+    const coverImageOptions = {
+      maxEdge: PDF_COVER_IMAGE_MAX_EDGE,
+      forceJpeg: true,
+      quality: PDF_ASSET_JPEG_QUALITY
+    };
     const assetImageOptions = {
       maxEdge: PDF_ASSET_IMAGE_MAX_EDGE,
       forceJpeg: false,
-      quality: 0.88
+      quality: PDF_ASSET_JPEG_QUALITY
+    };
+    const iconImageOptions = {
+      maxEdge: PDF_ICON_IMAGE_MAX_EDGE,
+      forceJpeg: false,
+      quality: PDF_ASSET_JPEG_QUALITY
     };
     const productImageOptions = {
       maxEdge: PDF_PRODUCT_IMAGE_MAX_EDGE,
       forceJpeg: true,
-      quality: 0.84
+      quality: PDF_PRODUCT_JPEG_QUALITY
     };
 
     await preloadPdfImages([
-      { url: state.assets.coverUrl, options: assetImageOptions },
+      { url: state.assets.coverUrl, options: coverImageOptions },
       { url: state.assets.logoUrl, options: assetImageOptions },
-      { url: state.assets.iconUrl, options: assetImageOptions },
-      { url: state.assets.whatsappIconUrl, options: assetImageOptions },
-      { url: state.assets.deliveryIconUrl, options: assetImageOptions },
-      { url: state.assets.locationIconUrl, options: assetImageOptions },
+      { url: state.assets.iconUrl, options: iconImageOptions },
+      { url: state.assets.whatsappIconUrl, options: iconImageOptions },
+      { url: state.assets.deliveryIconUrl, options: iconImageOptions },
+      { url: state.assets.locationIconUrl, options: iconImageOptions },
       { url: state.assets.promoImageUrl, options: assetImageOptions },
       ...productPool.map((product) => ({
         url: product.imagemUrl,
@@ -1800,17 +1843,17 @@ async function generateCatalogPdf({ onlyAvailable = true } = {}) {
       locationIcon,
       rawPromoImage
     ] = await Promise.all([
-      getPdfImage(state.assets.coverUrl, assetImageOptions),
+      getPdfImage(state.assets.coverUrl, coverImageOptions),
       getPdfImage(state.assets.logoUrl, assetImageOptions),
-      getPdfImage(state.assets.iconUrl, assetImageOptions),
-      getPdfImage(state.assets.whatsappIconUrl, assetImageOptions),
-      getPdfImage(state.assets.deliveryIconUrl, assetImageOptions),
-      getPdfImage(state.assets.locationIconUrl, assetImageOptions),
+      getPdfImage(state.assets.iconUrl, iconImageOptions),
+      getPdfImage(state.assets.whatsappIconUrl, iconImageOptions),
+      getPdfImage(state.assets.deliveryIconUrl, iconImageOptions),
+      getPdfImage(state.assets.locationIconUrl, iconImageOptions),
       getPdfImage(state.assets.promoImageUrl, assetImageOptions)
     ]);
 
     const promoImage = rawPromoImage ? await removeWhiteBackground(rawPromoImage) : null;
-drawCover(pdf, { coverImage, logoImage, iconImage, whatsappIcon, deliveryIcon, locationIcon });
+    drawCover(pdf, { coverImage, logoImage, iconImage, whatsappIcon, deliveryIcon, locationIcon });
 
     const layout = {
       cols: 2,

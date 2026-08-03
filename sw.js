@@ -1,4 +1,4 @@
-const CACHE_NAME = 'auxiliar-catalogos-runtime-v83';
+const CACHE_NAME = 'auxiliar-catalogos-runtime-v84';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
