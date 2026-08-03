@@ -124,6 +124,12 @@ const pageData = {
 
 function toast(message, type = 'ok') {
   const el = $('toast');
+
+  if (!el) {
+    console[type === 'error' ? 'error' : 'log'](message);
+    return;
+  }
+
   el.textContent = message;
   el.style.background = type === 'error' ? '#9c2538' : '#4D1225';
   el.classList.add('show');
@@ -147,10 +153,16 @@ try {
   state.supabaseReady = true;
 } catch (error) {
   console.error(error);
-  $('loginScreen').querySelector('.login-card').insertAdjacentHTML(
-    'beforeend',
-    `<div class="config-error"><strong>Configuração pendente:</strong><br>${escapeHtml(error.message)}</div>`
-  );
+
+  runWhenDomReady(() => {
+    const loginCard = $('loginScreen')?.querySelector('.login-card');
+    if (!loginCard) return;
+
+    loginCard.insertAdjacentHTML(
+      'beforeend',
+      `<div class="config-error"><strong>Configuração pendente:</strong><br>${escapeHtml(error.message)}</div>`
+    );
+  });
 }
 
 function nowIso() {
@@ -224,31 +236,97 @@ function openTab(tab) {
 }
 
 function showApp(show) {
-  $('loginScreen').classList.toggle('hidden', show);
-  $('appShell').classList.toggle('hidden', !show);
+  const loginScreen = $('loginScreen');
+  const appShell = $('appShell');
+
+  if (loginScreen) loginScreen.classList.toggle('hidden', show);
+  if (appShell) appShell.classList.toggle('hidden', !show);
+}
+
+
+let baseUiBound = false;
+let appUiBound = false;
+let appDataStarted = false;
+let authBound = false;
+
+function runWhenDomReady(callback) {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', callback, { once: true });
+  } else {
+    callback();
+  }
+}
+
+function safeInit(label, callback) {
+  try {
+    callback();
+  } catch (error) {
+    console.error(`Falha ao iniciar ${label}.`, error);
+  }
+}
+
+function bindBaseUiOnce() {
+  if (baseUiBound) return;
+  baseUiBound = true;
+
+  safeInit('tema', setThemeVariables);
+  safeInit('navegação', bindNavigation);
+}
+
+function bindAppUiOnce() {
+  if (appUiBound) return;
+  appUiBound = true;
+
+  safeInit('produtos', bindProductUi);
+  safeInit('categorias', bindCategoryUi);
+  safeInit('imagens fixas', bindAssetsUi);
+  safeInit('aparência do PDF', bindSettingsUi);
+  safeInit('PDF', bindPdfUi);
+}
+
+async function enterAuthenticatedApp() {
+  showApp(true);
+  bindBaseUiOnce();
+  bindAppUiOnce();
+
+  if (appDataStarted) return;
+  appDataStarted = true;
+
+  try {
+    await startRealtimeListeners();
+  } catch (error) {
+    appDataStarted = false;
+    console.error(error);
+    toast('Login feito, mas houve erro ao carregar os dados. Atualize a página.', 'error');
+  }
 }
 
 function bindAuth() {
+  if (authBound) return;
+  authBound = true;
+
   const loginForm = $('loginForm');
   const passwordInput = $('passwordInput');
   const togglePassword = $('togglePassword');
   const logoutBtn = $('logoutBtn');
 
-  if (!loginForm || !passwordInput || !togglePassword) {
+  if (!loginForm || !passwordInput) {
     console.error('Campos de login não encontrados no HTML.');
     return;
   }
 
-  togglePassword.addEventListener('click', () => {
-    passwordInput.type = passwordInput.type === 'password' ? 'text' : 'password';
-    togglePassword.textContent = passwordInput.type === 'password' ? 'Mostrar' : 'Ocultar';
-  });
+  if (togglePassword) {
+    togglePassword.addEventListener('click', () => {
+      passwordInput.type = passwordInput.type === 'password' ? 'text' : 'password';
+      togglePassword.textContent = passwordInput.type === 'password' ? 'Mostrar' : 'Ocultar';
+    });
+  }
 
   loginForm.addEventListener('submit', async (event) => {
     event.preventDefault();
 
-    if (!state.supabaseReady) {
-      toast('Configure o Supabase antes de entrar.', 'error');
+    if (!state.supabaseReady || !supabase?.auth) {
+      toast('Supabase não configurado ou não carregado.', 'error');
       return;
     }
 
@@ -267,20 +345,16 @@ function bindAuth() {
         submitButton.textContent = 'Entrando...';
       }
 
-      const { error } = await supabase.auth.signInWithPassword({
+      const { data, error } = await supabase.auth.signInWithPassword({
         email: ADMIN_EMAIL,
         password
       });
 
       if (error) throw error;
+      if (!data?.session?.user) throw new Error('Login aceito sem sessão retornada.');
 
       passwordInput.value = '';
-      showApp(true);
-
-      startRealtimeListeners().catch((loadError) => {
-        console.error(loadError);
-        toast('Login feito, mas houve erro ao carregar os dados. Atualize a página.', 'error');
-      });
+      await enterAuthenticatedApp();
     } catch (error) {
       console.error(error);
       toast('Senha incorreta ou usuário do Supabase não criado.', 'error');
@@ -292,38 +366,40 @@ function bindAuth() {
     }
   });
 
-  if (logoutBtn) {
-    logoutBtn.addEventListener('click', () => supabase.auth.signOut());
-  }
-
-  if (state.supabaseReady) {
-    supabase.auth.getSession()
-      .then(({ data }) => {
-        const hasSession = !!data.session?.user;
-        showApp(hasSession);
-        if (hasSession) {
-          startRealtimeListeners().catch((error) => {
-            console.error(error);
-            toast('Sessão aberta, mas houve erro ao carregar os dados.', 'error');
-          });
-        }
-      })
-      .catch((error) => {
-        console.error(error);
-        showApp(false);
-      });
-
-    supabase.auth.onAuthStateChange((_event, session) => {
-      const hasSession = !!session?.user;
-      showApp(hasSession);
-      if (hasSession) {
-        startRealtimeListeners().catch((error) => {
-          console.error(error);
-          toast('Login feito, mas houve erro ao carregar os dados.', 'error');
-        });
-      }
+  if (logoutBtn && state.supabaseReady) {
+    logoutBtn.addEventListener('click', async () => {
+      await supabase.auth.signOut();
+      appDataStarted = false;
+      showApp(false);
     });
   }
+
+  if (!state.supabaseReady || !supabase?.auth) {
+    showApp(false);
+    return;
+  }
+
+  supabase.auth.getSession()
+    .then(({ data }) => {
+      if (data.session?.user) {
+        enterAuthenticatedApp();
+      } else {
+        showApp(false);
+      }
+    })
+    .catch((error) => {
+      console.error(error);
+      showApp(false);
+    });
+
+  supabase.auth.onAuthStateChange((_event, session) => {
+    if (session?.user) {
+      enterAuthenticatedApp();
+    } else {
+      appDataStarted = false;
+      showApp(false);
+    }
+  });
 }
 
 async function startRealtimeListeners() {
@@ -1180,7 +1256,7 @@ function renderStorageUsage({ loading = false } = {}) {
       ? 'Estimativa parcial: algumas imagens não retornaram tamanho.'
       : 'Estimativa feita pelas imagens cadastradas no Storage. Fundos fixos do app não entram nessa conta.';
 
-  if ($('storageNote')) $('storageNote').textContent = note;
+  if ($('storageNote')) if ($('storageNote')) $('storageNote').textContent = note;
 }
 
 let storageEstimateRun = 0;
@@ -1424,7 +1500,7 @@ function loadImage(src) {
   });
 }
 
-async async function imageUrlToImageData(url, {
+async function imageUrlToImageData(url, {
   maxEdge = PDF_ASSET_IMAGE_MAX_EDGE,
   forceJpeg = false,
   quality = PDF_ASSET_JPEG_QUALITY,
@@ -1539,7 +1615,7 @@ async function preloadPdfImages(requests = []) {
 }
 
 
-async async function removeWhiteBackground(image, tolerance = 246) {
+async function removeWhiteBackground(image, tolerance = 246) {
   if (!image?.dataUrl) return image;
   if (image.whiteBackgroundRemoved) return image.whiteBackgroundRemoved;
 
@@ -2282,6 +2358,7 @@ async function registerServiceWorker() {
 }
 
 
+
 window.addEventListener('error', (event) => {
   console.error('Erro global no app:', event.error || event.message);
 });
@@ -2290,21 +2367,8 @@ window.addEventListener('unhandledrejection', (event) => {
   console.error('Promessa rejeitada no app:', event.reason);
 });
 
-function safeInit(label, callback) {
-  try {
-    callback();
-  } catch (error) {
-    console.error(`Falha ao iniciar ${label}.`, error);
-  }
-}
-
-safeInit('navegação', bindNavigation);
-safeInit('login', bindAuth);
-safeInit('produtos', bindProductUi);
-safeInit('categorias', bindCategoryUi);
-safeInit('imagens fixas', bindAssetsUi);
-safeInit('aparência do PDF', bindSettingsUi);
-safeInit('PDF', bindPdfUi);
-safeInit('tema', setThemeVariables);
-safeInit('service worker', registerServiceWorker);
-
+runWhenDomReady(() => {
+  bindBaseUiOnce();
+  safeInit('login', bindAuth);
+  safeInit('service worker', registerServiceWorker);
+});
