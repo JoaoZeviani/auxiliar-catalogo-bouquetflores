@@ -1290,10 +1290,78 @@ async function refreshStorageEstimate() {
   renderStorageUsage();
 }
 
+function renderPdfCategoryOptions() {
+  const container = $('pdfCategoryOptions');
+  if (!container) return;
+
+  const categories = [...state.categories].sort((a, b) => Number(a.ordem || 0) - Number(b.ordem || 0));
+  const rows = categories.map((category) => {
+    const count = state.products.filter((product) =>
+      product.categoriaId === category.id &&
+      (!state.settings.hideUnavailablePdf || product.disponivel)
+    ).length;
+    return `
+      <label class="pdf-category-option" style="${categoryColorStyle(category.id)}">
+        <input type="checkbox" value="${escapeHtml(category.id)}" checked ${count ? '' : 'disabled'}>
+        <span class="pdf-category-dot"></span>
+        <span class="pdf-category-name">${escapeHtml(category.nome)}</span>
+        <small>${count} ${count === 1 ? 'produto' : 'produtos'}</small>
+      </label>`;
+  });
+
+  const uncategorizedCount = state.products.filter((product) =>
+    !categories.some((category) => category.id === product.categoriaId) &&
+    (!state.settings.hideUnavailablePdf || product.disponivel)
+  ).length;
+  if (uncategorizedCount) {
+    rows.push(`
+      <label class="pdf-category-option">
+        <input type="checkbox" value="__uncategorized__" checked>
+        <span class="pdf-category-dot"></span>
+        <span class="pdf-category-name">Sem categoria</span>
+        <small>${uncategorizedCount} ${uncategorizedCount === 1 ? 'produto' : 'produtos'}</small>
+      </label>`);
+  }
+
+  container.innerHTML = rows.length
+    ? rows.join('')
+    : '<p class="pdf-category-empty">Nenhuma categoria ou produto cadastrado.</p>';
+}
+
 function bindPdfUi() {
-  const generate = () => generateCatalogPdf({ onlyAvailable: !!state.settings.hideUnavailablePdf });
-  $('quickPdfBtn').addEventListener('click', generate);
-  $('dashboardPdfBtn')?.addEventListener('click', generate);
+  const dialog = $('pdfCategoryDialog');
+  const openSelection = () => {
+    renderPdfCategoryOptions();
+    dialog?.showModal();
+  };
+
+  $('quickPdfBtn')?.addEventListener('click', openSelection);
+  $('dashboardPdfBtn')?.addEventListener('click', openSelection);
+  $('closePdfCategoryDialog')?.addEventListener('click', () => dialog?.close());
+  $('cancelPdfCategoryDialog')?.addEventListener('click', () => dialog?.close());
+
+  $('selectAllPdfCategories')?.addEventListener('click', () => {
+    document.querySelectorAll('#pdfCategoryOptions input[type="checkbox"]:not(:disabled)')
+      .forEach((checkbox) => { checkbox.checked = true; });
+  });
+  $('clearPdfCategories')?.addEventListener('click', () => {
+    document.querySelectorAll('#pdfCategoryOptions input[type="checkbox"]')
+      .forEach((checkbox) => { checkbox.checked = false; });
+  });
+
+  $('confirmPdfGeneration')?.addEventListener('click', async () => {
+    const selectedCategoryIds = [...document.querySelectorAll('#pdfCategoryOptions input[type="checkbox"]:checked')]
+      .map((checkbox) => checkbox.value);
+    if (!selectedCategoryIds.length) {
+      toast('Selecione pelo menos uma categoria para gerar o catálogo.', 'error');
+      return;
+    }
+    dialog?.close();
+    await generateCatalogPdf({
+      onlyAvailable: !!state.settings.hideUnavailablePdf,
+      selectedCategoryIds
+    });
+  });
 }
 
 function hexToRgb(hex) {
@@ -1840,7 +1908,7 @@ async function savePdfDocument(pdf) {
 }
 
 
-async function generateCatalogPdf({ onlyAvailable = true } = {}) {
+async function generateCatalogPdf({ onlyAvailable = true, selectedCategoryIds = null } = {}) {
   const button = $('generatePdfBtn');
   const quickButton = $('quickPdfBtn');
   const dashboardButton = $('dashboardPdfBtn');
@@ -1857,9 +1925,14 @@ async function generateCatalogPdf({ onlyAvailable = true } = {}) {
     const { jsPDF } = window.jspdf;
     const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
 
-    const productPool = state.products.filter((p) => onlyAvailable ? p.disponivel : true);
+    const selectedSet = selectedCategoryIds ? new Set(selectedCategoryIds) : null;
+    const productPool = state.products.filter((p) =>
+      (onlyAvailable ? p.disponivel : true) &&
+      (!selectedSet || selectedSet.has(p.categoriaId) || (!state.categories.some((category) => category.id === p.categoriaId) && selectedSet.has('__uncategorized__')))
+    );
     const sortedCategories = [...state.categories].sort((a, b) => Number(a.ordem || 0) - Number(b.ordem || 0));
     const categoryGroups = sortedCategories
+      .filter((category) => !selectedSet || selectedSet.has(category.id))
       .map((category) => ({
         category,
         products: productPool
