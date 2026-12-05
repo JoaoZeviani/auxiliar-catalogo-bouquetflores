@@ -8,7 +8,7 @@
   <link rel="icon" href="./assets/icons/favicon.ico" sizes="any" />
   <link rel="icon" type="image/png" href="./assets/icons/favicon-32.png" />
   <link rel="apple-touch-icon" href="./assets/icons/app-icon-180.png" />
-  <link rel="stylesheet" href="./styles.css?v=pdf-leve-qualidade-20260802" />
+  <link rel="stylesheet" href="./styles.css?v=pdf-selecao-categorias-20261205" />
   <link rel="manifest" href="./manifest.json" />
 </head>
 <body>
@@ -241,9 +241,31 @@
     </form>
   </dialog>
 
+
+  <dialog id="pdfCategoryDialog" class="modal pdf-category-dialog">
+    <div class="pdf-category-content">
+      <div class="modal-header">
+        <div>
+          <h3>Personalizar catálogo</h3>
+          <p class="pdf-category-description">Escolha quais categorias de flores devem aparecer no PDF.</p>
+        </div>
+        <button id="closePdfCategoryDialog" type="button" class="icon-btn" aria-label="Fechar">×</button>
+      </div>
+      <div class="pdf-category-toolbar">
+        <button id="selectAllPdfCategories" type="button" class="ghost-btn">Selecionar todas</button>
+        <button id="clearPdfCategories" type="button" class="ghost-btn">Desmarcar todas</button>
+      </div>
+      <div id="pdfCategoryOptions" class="pdf-category-options"></div>
+      <div class="modal-actions">
+        <button id="cancelPdfCategoryDialog" type="button" class="secondary-btn">Cancelar</button>
+        <button id="confirmPdfGeneration" type="button" class="primary-btn">Gerar catálogo</button>
+      </div>
+    </div>
+  </dialog>
+
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
-  <script type="module" src="./app.js?v=pdf-leve-qualidade-20260802"></script>
+  <script type="module" src="./app.js?v=pdf-selecao-categorias-20261205"></script>
 </body>
 </html>
